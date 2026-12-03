@@ -1008,9 +1008,11 @@ void *lorieCreatePixmap(__unused ScreenPtr pScreen, int width, int height, int d
     if (usage_hint == CREATE_PIXMAP_USAGE_LORIEBUFFER_BACKED) {
         uint8_t type = pvfb->root.legacyDrawing ? LORIEBUFFER_FD : LORIEBUFFER_AHARDWAREBUFFER;
         priv->buffer = LorieBuffer_allocate(width, height, lorieAhbFormatForDepth(depth), type);
-    } else if (depth >= 24 && width >= 64 && height >= 64) {
+    } else if (depth >= 24 && (width >= 64 || height >= 64)) {
         /* Composite window pixmaps must be exportable through DRI3 BufferFromPixmap
-         * for GLX_EXT_texture_from_pixmap (picom/mutter GL compositing). */
+         * for GLX_EXT_texture_from_pixmap (picom/mutter GL compositing).
+         * A horizontal panel can be only 27px high, so do not require both
+         * dimensions to be large. */
         priv->buffer = LorieBuffer_allocateDmaBuf(width, height, lorieAhbFormatForDepth(depth));
     } else {
         priv->buffer = LorieBuffer_allocate(width, height, lorieAhbFormatForDepth(depth), LORIEBUFFER_REGULAR);
