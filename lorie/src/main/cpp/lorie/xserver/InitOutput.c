@@ -989,6 +989,10 @@ static struct present_screen_info loriePresentInfo = {
 
 void exaDDXDriverInit(__unused ScreenPtr pScreen) {}
 
+static int32_t lorieAhbFormatForDepth(int depth) {
+    return depth == 32 ? AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM : AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
+}
+
 void *lorieCreatePixmap(__unused ScreenPtr pScreen, int width, int height, int depth, int usage_hint, __unused int bpp, int *new_fb_pitch) {
     LoriePixmapPriv *priv;
     size_t size = sizeof(LoriePixmapPriv);
@@ -1003,13 +1007,13 @@ void *lorieCreatePixmap(__unused ScreenPtr pScreen, int width, int height, int d
 
     if (usage_hint == CREATE_PIXMAP_USAGE_LORIEBUFFER_BACKED) {
         uint8_t type = pvfb->root.legacyDrawing ? LORIEBUFFER_FD : LORIEBUFFER_AHARDWAREBUFFER;
-        priv->buffer = LorieBuffer_allocate(width, height, AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM, type);
+        priv->buffer = LorieBuffer_allocate(width, height, lorieAhbFormatForDepth(depth), type);
     } else if (depth >= 24 && width >= 64 && height >= 64) {
         /* Composite window pixmaps must be exportable through DRI3 BufferFromPixmap
          * for GLX_EXT_texture_from_pixmap (picom/mutter GL compositing). */
-        priv->buffer = LorieBuffer_allocateDmaBuf(width, height, AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM);
+        priv->buffer = LorieBuffer_allocateDmaBuf(width, height, lorieAhbFormatForDepth(depth));
     } else {
-        priv->buffer = LorieBuffer_allocate(width, height, AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM, LORIEBUFFER_REGULAR);
+        priv->buffer = LorieBuffer_allocate(width, height, lorieAhbFormatForDepth(depth), LORIEBUFFER_REGULAR);
     }
 
     if (!priv->buffer) {
@@ -1180,6 +1184,12 @@ static int lorieGetModifiers(__unused ScreenPtr screen, uint32_t format, uint32_
     return TRUE;
 }
 
+static int lorieGetDrawableModifiers(__unused DrawablePtr draw, uint32_t format,
+                                     uint32_t *num_modifiers, uint64_t **modifiers) {
+    /* Every exportable pixmap is ION-backed and therefore linear. */
+    return lorieGetModifiers(NULL, format, num_modifiers, modifiers);
+}
+
 /*
  * Native DRI3: hand the client a render node fd so Mesa can open the GPU
  * directly instead of falling back to llvmpipe.
@@ -1233,6 +1243,9 @@ static int lorieFdsFromPixmap(__unused ScreenPtr screen, PixmapPtr pixmap,
     strides[0] = (uint32_t) desc->stride * 4;
     offsets[0] = 0;
     *modifier = DRM_FORMAT_MOD_LINEAR;
+    if (lorieServerDebugEnabled)
+        log(INFO, "DRI3: exported pixmap %dx%d stride %u as fd %d",
+            desc->width, desc->height, strides[0], fds[0]);
     return 1;
 }
 
@@ -1243,7 +1256,7 @@ static dri3_screen_info_rec lorieDri3Info = {
         .pixmap_from_fds = loriePixmapFromFds,
         .get_formats = lorieGetFormats,
         .get_modifiers = lorieGetModifiers,
-        .get_drawable_modifiers = FalseNoop
+        .get_drawable_modifiers = lorieGetDrawableModifiers
 };
 
 static GLboolean drawableSwapBuffers(unused ClientPtr client, unused __GLXdrawable * drawable) { return TRUE; }
