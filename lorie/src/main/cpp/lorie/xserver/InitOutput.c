@@ -25,6 +25,8 @@
 #include <dri3.h>
 #include <sys/stat.h>
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <string.h>
 #include "fb.h"
 #include "inputstr.h"
 #include "mipointer.h"
@@ -1148,9 +1150,9 @@ static PixmapPtr loriePixmapFromFds(ScreenPtr screen, CARD8 num_fds, const int *
 }
 
 static int lorieGetFormats(__unused ScreenPtr screen, CARD32 *num_formats, CARD32 **formats) {
-    static CARD32 format = DRM_FORMAT_ARGB8888;
-    *num_formats = 1;
-    *formats = &format;
+    static CARD32 supported_formats[] = { DRM_FORMAT_ARGB8888, DRM_FORMAT_XRGB8888 };
+    *num_formats = 2;
+    *formats = supported_formats;
     return TRUE;
 }
 
@@ -1168,8 +1170,36 @@ static int lorieGetModifiers(__unused ScreenPtr screen, uint32_t format, uint32_
     return TRUE;
 }
 
+/*
+ * Native DRI3: hand the client a render node fd so Mesa can open the GPU
+ * directly instead of falling back to llvmpipe.
+ *
+ * The stock lorie DRI3 implementation only implements the buffer import
+ * side (pixmap_from_fds) used by Android AHardwareBuffer clients.  Without
+ * an open callback the DRI3Open request returns BadMatch and every Mesa
+ * client falls back to software rendering.
+ */
+static int lorieDri3Open(unused ScreenPtr screen, unused RRProviderPtr provider, int *fd) {
+    const char *path = getenv("LORIE_DRM_RENDER_NODE");
+    int drm_fd;
+
+    if (path == NULL || path[0] == '\0')
+        path = "/dev/dri/renderD128";
+
+    drm_fd = open(path, O_RDWR | O_CLOEXEC);
+    if (drm_fd < 0) {
+        log(ERROR, "DRI3: failed to open %s: %s", path, strerror(errno));
+        return BadAlloc;
+    }
+
+    *fd = drm_fd;
+    log(INFO, "DRI3: opened render node %s (fd %d)", path, drm_fd);
+    return Success;
+}
+
 static dri3_screen_info_rec lorieDri3Info = {
         .version = 2,
+        .open = lorieDri3Open,
         .fds_from_pixmap = FalseNoop,
         .pixmap_from_fds = loriePixmapFromFds,
         .get_formats = lorieGetFormats,
