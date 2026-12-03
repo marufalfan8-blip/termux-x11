@@ -990,7 +990,7 @@ static struct present_screen_info loriePresentInfo = {
 void exaDDXDriverInit(__unused ScreenPtr pScreen) {}
 
 static int32_t lorieAhbFormatForDepth(int depth) {
-    return depth == 32 ? AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM : AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
+    return depth == 32 ? AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM : AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
 }
 
 void *lorieCreatePixmap(__unused ScreenPtr pScreen, int width, int height, int depth, int usage_hint, __unused int bpp, int *new_fb_pitch) {
