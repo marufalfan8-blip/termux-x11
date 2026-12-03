@@ -50,6 +50,22 @@ int LorieBuffer_createRegion(char const* _Nonnull name, size_t size);
 LorieBuffer* _Nullable LorieBuffer_allocate(int32_t width, int32_t height, int8_t format, int8_t type);
 
 /**
+ * Allocates a linear dma-buf through ION, suitable for exporting to Mesa
+ * through DRI3 BufferFromPixmap and for CPU rendering via mmap.
+ *
+ * @param width width of buffer.
+ * @param height height of buffer.
+ * @param format format of buffer.
+ * @return the buffer itself or NULL on failure.
+ */
+LorieBuffer* _Nullable LorieBuffer_allocateDmaBuf(int32_t width, int32_t height, int8_t format);
+
+/**
+ * Returns the dma-buf file descriptor of an FD-backed buffer, or -1.
+ */
+int LorieBuffer_getFd(LorieBuffer* _Nullable buffer);
+
+/**
  * Wraps given memory fragment file descriptor into LorieBuffer.
  * Takes ownership on the given file descriptor.
  *

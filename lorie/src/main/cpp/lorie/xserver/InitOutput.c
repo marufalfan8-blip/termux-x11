@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <unistd.h>
 #include <string.h>
 #include "fb.h"
 #include "inputstr.h"
@@ -988,7 +989,7 @@ static struct present_screen_info loriePresentInfo = {
 
 void exaDDXDriverInit(__unused ScreenPtr pScreen) {}
 
-void *lorieCreatePixmap(__unused ScreenPtr pScreen, int width, int height, __unused int depth, int usage_hint, __unused int bpp, int *new_fb_pitch) {
+void *lorieCreatePixmap(__unused ScreenPtr pScreen, int width, int height, int depth, int usage_hint, __unused int bpp, int *new_fb_pitch) {
     LoriePixmapPriv *priv;
     size_t size = sizeof(LoriePixmapPriv);
     *new_fb_pitch = 0;
@@ -1000,15 +1001,24 @@ void *lorieCreatePixmap(__unused ScreenPtr pScreen, int width, int height, __unu
     if (width == 0 || height == 0)
         return priv;
 
-    uint8_t type = usage_hint != CREATE_PIXMAP_USAGE_LORIEBUFFER_BACKED ? LORIEBUFFER_REGULAR : pvfb->root.legacyDrawing ? LORIEBUFFER_FD : LORIEBUFFER_AHARDWAREBUFFER;
-    priv->buffer = LorieBuffer_allocate(width, height, AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM, type);
-    *new_fb_pitch = LorieBuffer_description(priv->buffer)->stride * 4;
+    if (usage_hint == CREATE_PIXMAP_USAGE_LORIEBUFFER_BACKED) {
+        uint8_t type = pvfb->root.legacyDrawing ? LORIEBUFFER_FD : LORIEBUFFER_AHARDWAREBUFFER;
+        priv->buffer = LorieBuffer_allocate(width, height, AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM, type);
+    } else if (depth >= 24 && width >= 64 && height >= 64) {
+        /* Composite window pixmaps must be exportable through DRI3 BufferFromPixmap
+         * for GLX_EXT_texture_from_pixmap (picom/mutter GL compositing). */
+        priv->buffer = LorieBuffer_allocateDmaBuf(width, height, AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM);
+    } else {
+        priv->buffer = LorieBuffer_allocate(width, height, AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM, LORIEBUFFER_REGULAR);
+    }
 
-    LorieBuffer_lock(priv->buffer, &priv->locked);
     if (!priv->buffer) {
         free(priv);
         return NULL;
     }
+
+    *new_fb_pitch = LorieBuffer_description(priv->buffer)->stride * 4;
+    LorieBuffer_lock(priv->buffer, &priv->locked);
 
     return priv;
 }
@@ -1197,10 +1207,39 @@ static int lorieDri3Open(unused ScreenPtr screen, unused RRProviderPtr provider,
     return Success;
 }
 
+/*
+ * Export a dma-buf backed pixmap to Mesa. This is the missing half of
+ * GLX_EXT_texture_from_pixmap: without it clients receive BadPixmap and
+ * composite black instead of the redirected window contents.
+ */
+static int lorieFdsFromPixmap(__unused ScreenPtr screen, PixmapPtr pixmap,
+                              int *fds, uint32_t *strides, uint32_t *offsets,
+                              uint64_t *modifier) {
+    LorieBuffer *buffer = LORIE_BUFFER_FROM_PIXMAP(pixmap);
+    const LorieBuffer_Desc *desc = LorieBuffer_description(buffer);
+    int fd;
+
+    if (!buffer || desc->type != LORIEBUFFER_FD || desc->stride <= 0 || desc->height <= 0)
+        return 0;
+
+    fd = LorieBuffer_getFd(buffer);
+    if (fd < 0)
+        return 0;
+
+    fds[0] = dup(fd);
+    if (fds[0] < 0)
+        return 0;
+
+    strides[0] = (uint32_t) desc->stride * 4;
+    offsets[0] = 0;
+    *modifier = DRM_FORMAT_MOD_LINEAR;
+    return 1;
+}
+
 static dri3_screen_info_rec lorieDri3Info = {
         .version = 2,
         .open = lorieDri3Open,
-        .fds_from_pixmap = FalseNoop,
+        .fds_from_pixmap = lorieFdsFromPixmap,
         .pixmap_from_fds = loriePixmapFromFds,
         .get_formats = lorieGetFormats,
         .get_modifiers = lorieGetModifiers,

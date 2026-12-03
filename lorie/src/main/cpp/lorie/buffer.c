@@ -18,6 +18,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
@@ -25,6 +27,18 @@
 #include <android/sharedmem.h>
 #include "list.h"
 #include "buffer.h"
+
+/* Android ION 4.19 UAPI: /dev/ion only exposes NEW_ALLOC on this kernel. */
+struct lorie_ion_new_allocation_data {
+    uint64_t len;
+    uint32_t heap_id_mask;
+    uint32_t flags;
+    uint32_t fd;
+    uint32_t unused;
+};
+#define LORIE_ION_IOC_MAGIC 'I'
+#define LORIE_ION_IOC_NEW_ALLOC _IOWR(LORIE_ION_IOC_MAGIC, 0, struct lorie_ion_new_allocation_data)
+#define LORIE_ION_SYSTEM_HEAP_MASK (1u << 25)
 
 // libEGL exports this only since API 26, weak so the library still loads below that.
 __attribute__((weak)) EGLClientBuffer eglGetNativeClientBufferANDROID(const struct AHardwareBuffer* buffer);
@@ -201,6 +215,42 @@ __LIBC_HIDDEN__ LorieBuffer* LorieBuffer_allocate(int32_t width, int32_t height,
 
 __LIBC_HIDDEN__ LorieBuffer* LorieBuffer_wrapFileDescriptor(int32_t width, int32_t stride, int32_t height, int8_t format, int fd, off_t offset) {
     return allocate(width, stride, height, format, LORIEBUFFER_FD, NULL, fd, stride * height * sizeof(uint32_t), offset, false);
+}
+
+__LIBC_HIDDEN__ LorieBuffer* LorieBuffer_allocateDmaBuf(int32_t width, int32_t height, int8_t format) {
+    int ion_fd;
+    int ret;
+    /* Keep the pitch 64-byte aligned; Mesa imports the buffer as linear. */
+    int32_t stride = (width + 15) & ~15;
+    size_t size = (size_t) stride * height * sizeof(uint32_t);
+    struct lorie_ion_new_allocation_data alloc = {
+            .len = size,
+            .heap_id_mask = LORIE_ION_SYSTEM_HEAP_MASK,
+            .flags = 0,
+            .fd = (uint32_t) -1,
+    };
+
+    if (width <= 0 || height <= 0 || size == 0)
+        return NULL;
+
+    ion_fd = open("/dev/ion", O_RDONLY | O_CLOEXEC);
+    if (ion_fd < 0) {
+        dprintf(2, "DRI3: failed to open /dev/ion: %s\n", strerror(errno));
+        return NULL;
+    }
+
+    ret = ioctl(ion_fd, LORIE_ION_IOC_NEW_ALLOC, &alloc);
+    close(ion_fd);
+    if (ret != 0 || (int) alloc.fd < 0) {
+        dprintf(2, "DRI3: ION allocation failed: %s\n", strerror(errno));
+        return NULL;
+    }
+
+    return LorieBuffer_wrapFileDescriptor(width, stride, height, format, (int) alloc.fd, 0);
+}
+
+__LIBC_HIDDEN__ int LorieBuffer_getFd(LorieBuffer* buffer) {
+    return buffer && buffer->desc.type == LORIEBUFFER_FD ? buffer->fd : -1;
 }
 
 __LIBC_HIDDEN__ LorieBuffer* LorieBuffer_wrapAHardwareBuffer(AHardwareBuffer* buffer) {
