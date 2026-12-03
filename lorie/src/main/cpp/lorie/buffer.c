@@ -246,7 +246,12 @@ __LIBC_HIDDEN__ LorieBuffer* LorieBuffer_allocateDmaBuf(int32_t width, int32_t h
         return NULL;
     }
 
-    return LorieBuffer_wrapFileDescriptor(width, stride, height, format, (int) alloc.fd, 0);
+    LorieBuffer *buffer = LorieBuffer_wrapFileDescriptor(width, stride, height, format, (int) alloc.fd, 0);
+    /* wrapFileDescriptor duplicates the fd it is given, so close the original
+     * ION allocation fd. Otherwise every pixmap leaves a dma-buf reference
+     * behind and both the fd and the buffer memory leak. */
+    close((int) alloc.fd);
+    return buffer;
 }
 
 __LIBC_HIDDEN__ int LorieBuffer_getFd(LorieBuffer* buffer) {
